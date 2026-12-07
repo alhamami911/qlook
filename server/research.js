@@ -272,7 +272,7 @@ function validateResearchResult(responseText, groundingChunks, requestedCount, v
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
         || !Array.isArray(parsed.opportunities)) {
-        return { errorCode: "INVALID_MODEL_SCHEMA", error: "Gemini returned an invalid research result structure" };
+        return { errorCode: "INVALID_MODEL_SCHEMA", error: "The model returned an invalid research result structure" };
     }
 
     const groundedSources = new Map();

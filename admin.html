@@ -143,8 +143,8 @@
             <form id="providerForm">
                 <label for="provider">Provider</label>
                 <select id="provider">
+                    <option value="openai">OpenAI — web search with cited sources</option>
                     <option value="claude">Claude (Anthropic) — web search with direct source links</option>
-                    <option value="gemini">Gemini (Google) — Google Search grounding</option>
                 </select>
                 <label for="claudeModel">Claude model</label>
                 <select id="claudeModel">
@@ -153,6 +153,29 @@
                 </select>
                 <div class="row"><button class="primary" type="submit">Save provider</button></div>
                 <div class="msg" id="providerMsg"></div>
+            </form>
+        </section>
+
+        <section class="card">
+            <h1>OpenAI API key</h1>
+            <p class="sub">Used when the provider is OpenAI. Stored on the server only and never shown again in full.</p>
+            <dl>
+                <dt>Status</dt><dd id="keyStatus">…</dd>
+                <dt>Key</dt><dd><code id="keyMasked">—</code></dd>
+                <dt>Source</dt><dd id="keySource">—</dd>
+                <dt>Updated</dt><dd id="keyUpdated">—</dd>
+                <dt>Model</dt><dd><code id="keyModel">—</code></dd>
+            </dl>
+            <form id="keyForm">
+                <label for="openaiKey">Paste a new key</label>
+                <input id="openaiKey" name="openai-api-key" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore spellcheck="false" placeholder="sk-…" required>
+                <div class="hint">Get one from platform.openai.com → API keys. Saving checks the key with OpenAI first (free), but that check cannot see the account's credit. “Test current key” also runs one small web search (about $0.01) and shows whether the account can pay for research.</div>
+                <div class="row">
+                    <button class="primary" type="submit">Save key</button>
+                    <button class="secondary" type="button" id="testKey">Test current key</button>
+                    <button class="secondary" type="button" id="removeKey">Remove key</button>
+                </div>
+                <div class="msg" id="keyMsg"></div>
             </form>
         </section>
 
@@ -196,29 +219,6 @@
                     <button class="secondary" type="button" id="removeEnvato">Remove token</button>
                 </div>
                 <div class="msg" id="envatoMsg"></div>
-            </form>
-        </section>
-
-        <section class="card">
-            <h1>Gemini API key</h1>
-            <p class="sub">QLook uses this key for every research request. It is stored on the server only and never shown again in full.</p>
-            <dl>
-                <dt>Status</dt><dd id="keyStatus">…</dd>
-                <dt>Key</dt><dd><code id="keyMasked">—</code></dd>
-                <dt>Source</dt><dd id="keySource">—</dd>
-                <dt>Updated</dt><dd id="keyUpdated">—</dd>
-                <dt>Model</dt><dd><code id="keyModel">—</code></dd>
-            </dl>
-            <form id="keyForm">
-                <label for="geminiKey">Paste a new key</label>
-                <input id="geminiKey" name="gemini-api-key" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore spellcheck="false" placeholder="AIza…" required>
-                <div class="hint">Get one from Google AI Studio → API keys. Saving checks the key with Google first.</div>
-                <div class="row">
-                    <button class="primary" type="submit">Save key</button>
-                    <button class="secondary" type="button" id="testKey">Test current key</button>
-                    <button class="secondary" type="button" id="removeKey">Remove key</button>
-                </div>
-                <div class="msg" id="keyMsg"></div>
             </form>
         </section>
 
@@ -299,15 +299,15 @@
             try { await run(); } finally { button.disabled = false; }
         }
 
-        function renderKey(gemini) {
-            $('keyStatus').innerHTML = gemini.configured
+        function renderKey(openai) {
+            $('keyStatus').innerHTML = openai.configured
                 ? '<span class="pill ok">Configured</span>'
-                : '<span class="pill bad">Not configured — the app cannot run research</span>';
-            $('keyMasked').textContent = gemini.masked || '—';
-            if (gemini.model) $('keyModel').textContent = gemini.model;
-            $('keySource').textContent = gemini.source === 'admin' ? 'Saved from this page'
-                : gemini.source === 'environment' ? 'Server environment' : '—';
-            $('keyUpdated').textContent = gemini.updatedAt ? new Date(gemini.updatedAt).toLocaleString() : '—';
+                : '<span class="pill bad">Not configured</span>';
+            $('keyMasked').textContent = openai.masked || '—';
+            if (openai.model) $('keyModel').textContent = openai.model;
+            $('keySource').textContent = openai.source === 'admin' ? 'Saved from this page'
+                : openai.source === 'environment' ? 'Server environment' : '—';
+            $('keyUpdated').textContent = openai.updatedAt ? new Date(openai.updatedAt).toLocaleString() : '—';
         }
 
         function renderClaude(claude) {
@@ -333,9 +333,9 @@
             $('loginView').hidden = true;
             $('adminView').hidden = false;
             $('claudeKey').value = '';
-            $('geminiKey').value = '';
+            $('openaiKey').value = '';
             $('version').textContent = (data.version || 'dev').slice(0, 7);
-            renderKey(data.gemini);
+            renderKey(data.openai);
             if (data.claude) {
                 renderClaude(data.claude);
                 $('claudeModel').value = data.claude.model;
@@ -543,7 +543,7 @@
                 });
                 if (!ok) return showMsg('providerMsg', data.error || 'Could not save the provider', false);
                 $('claudeModelName').textContent = data.research.claudeModel;
-                showMsg('providerMsg', `Saved. Research now uses ${data.research.provider === 'claude' ? data.research.claudeModel : 'Gemini'}.`, true);
+                showMsg('providerMsg', `Saved. Research now uses ${data.research.provider === 'claude' ? data.research.claudeModel : 'OpenAI'}.`, true);
             });
         });
 
@@ -603,35 +603,35 @@
         $('keyForm').addEventListener('submit', (event) => {
             event.preventDefault();
             busy(event.submitter, async () => {
-                const key = $('geminiKey').value.trim();
-                if (!looksLike(key, /^AIza[A-Za-z0-9_-]{20,}$/, 'keyMsg', '"AIza…"')) return;
-                let result = await api('/gemini-key', { method: 'PUT', body: JSON.stringify({ key }) });
+                const key = $('openaiKey').value.trim();
+                if (!looksLike(key, /^sk-(?!ant-)[A-Za-z0-9_-]{20,}$/, 'keyMsg', '"sk-…" (a Claude "sk-ant-…" key goes in the Claude section)')) return;
+                let result = await api('/openai-key', { method: 'PUT', body: JSON.stringify({ key }) });
                 if (result.status === 422 && confirm(`${result.data.error}\n\nSave it anyway?`)) {
-                    result = await api('/gemini-key', { method: 'PUT', body: JSON.stringify({ key, skipCheck: true }) });
+                    result = await api('/openai-key', { method: 'PUT', body: JSON.stringify({ key, skipCheck: true }) });
                 }
                 if (!result.ok) return showMsg('keyMsg', result.data.error || 'Could not save the key', false);
-                $('geminiKey').value = '';
-                renderKey(result.data.gemini);
+                $('openaiKey').value = '';
+                renderKey(result.data.openai);
                 const check = result.data.check || {};
-                showMsg('keyMsg', check.valid ? 'Saved. Google accepted the key; it is live now.'
+                showMsg('keyMsg', check.valid ? 'Saved. OpenAI accepted the key; it is live now. Press “Test current key” to confirm the account has credit.'
                     : `Saved, but it could not be verified: ${check.message || 'unknown error'}`, Boolean(check.valid));
             });
         });
 
         $('testKey').addEventListener('click', (event) => {
             busy(event.currentTarget, async () => {
-                const { ok, data } = await api('/gemini-key/test', { method: 'POST' });
+                const { ok, data } = await api('/openai-key/test', { method: 'POST' });
                 if (!ok) return showMsg('keyMsg', data.error || 'Test failed', false);
-                showMsg('keyMsg', data.check.valid ? 'Google accepted the current key and a test research request succeeded.' : `Key check failed: ${data.check.message}`, data.check.valid);
+                showMsg('keyMsg', data.check.valid ? 'OpenAI accepted the current key and a test web search succeeded.' : `Key check failed: ${data.check.message}`, data.check.valid);
             });
         });
 
         $('removeKey').addEventListener('click', (event) => {
-            if (!confirm('Remove the saved Gemini key? Research will stop working until a new key is added.')) return;
+            if (!confirm('Remove the saved OpenAI key? Research with OpenAI will stop until a new key is added.')) return;
             busy(event.currentTarget, async () => {
-                const { ok, data } = await api('/gemini-key', { method: 'DELETE' });
+                const { ok, data } = await api('/openai-key', { method: 'DELETE' });
                 if (!ok) return showMsg('keyMsg', data.error || 'Could not remove the key', false);
-                renderKey(data.gemini);
+                renderKey(data.openai);
                 showMsg('keyMsg', 'Saved key removed.', true);
             });
         });

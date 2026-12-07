@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHmac, randomBytes, timingSafeEqual } = require("node:crypto");
 const { createSettingsStore } = require("./server/settings");
-const { geminiModel, claudeModel, researchProvider, CLAUDE_MODELS, PROVIDERS } = require("./server/config");
+const { openaiModel, claudeModel, researchProvider, CLAUDE_MODELS, PROVIDERS } = require("./server/config");
 const { testClaudeKey } = require("./server/providers/claude");
+const { testOpenAIKey } = require("./server/providers/openai");
 
 const MAX_BODY_BYTES = 128 * 1024;
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
@@ -79,7 +80,7 @@ function parseCookies(header = "") {
 function createApp({ env = process.env, dataDir, rootDir = __dirname, fetchImpl = fetch } = {}) {
     const settings = createSettingsStore({ dataDir: dataDir || env.DATA_DIR || path.join(rootDir, "data"), env });
     settings.load();
-    // Loaded after the settings store so the handler sees the saved Gemini key.
+    // Loaded after the settings store so the handler sees the saved API keys.
     const { handler } = require("./server/generate");
     const discuss = require("./server/discuss");
     const { recentUsage, dailySpendUsd, redisCommand } = require("./server/usage-store");
@@ -290,50 +291,6 @@ function createApp({ env = process.env, dataDir, rootDir = __dirname, fetchImpl 
         }
     }
 
-    async function testGeminiKey(key) {
-        try {
-            const response = await fetchImpl(
-                `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel(env)}`,
-                { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(10000) }
-            );
-            if (response.ok) return { valid: true };
-            const data = await response.json().catch(() => ({}));
-            const message = typeof data?.error?.message === "string" ? data.error.message.slice(0, 300) : `HTTP ${response.status}`;
-            return { valid: false, reachable: true, status: response.status, message };
-        } catch (error) {
-            return { valid: false, reachable: false, message: "Google could not be reached to check the key" };
-        }
-    }
-
-    // Listing the model only proves the key exists. Research also needs
-    // generateContent with Google Search grounding, so the admin test runs a
-    // tiny grounded request and reports Google's own reason when it fails.
-    async function testGeminiResearch(key) {
-        const access = await testGeminiKey(key);
-        if (!access.valid) return access;
-        try {
-            const response = await fetchImpl(
-                `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel(env)}:generateContent`,
-                {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-                    body: JSON.stringify({
-                        contents: [{ parts: [{ text: "Reply with the single word OK." }] }],
-                        tools: [{ googleSearch: {} }],
-                        generationConfig: { maxOutputTokens: 256 }
-                    }),
-                    signal: AbortSignal.timeout(30000)
-                }
-            );
-            if (response.ok) return { valid: true, research: true };
-            const data = await response.json().catch(() => ({}));
-            const message = typeof data?.error?.message === "string" ? data.error.message.slice(0, 300) : `HTTP ${response.status}`;
-            return { valid: false, reachable: true, research: false, status: response.status, message: `Key works, but research requests fail: ${message}` };
-        } catch (error) {
-            return { valid: false, reachable: false, research: false, message: "Google could not be reached to run a research test" };
-        }
-    }
-
     // One small CodeCanyon search proves the Envato token can use the catalogue API.
     async function testEnvatoToken(token) {
         try {
@@ -400,7 +357,7 @@ function createApp({ env = process.env, dataDir, rootDir = __dirname, fetchImpl 
 
         if (route === "/settings" && req.method === "GET") {
             return sendJson(res, 200, {
-                gemini: { ...settings.geminiStatus(), model: geminiModel(env) },
+                openai: { ...settings.openaiStatus(), model: openaiModel(env) },
                 claude: { ...settings.claudeStatus(), model: claudeModel(env) },
                 envato: settings.envatoStatus(),
                 research: { provider: researchProvider(env), providers: PROVIDERS, claudeModels: CLAUDE_MODELS },
@@ -518,26 +475,28 @@ function createApp({ env = process.env, dataDir, rootDir = __dirname, fetchImpl 
             return sendJson(res, 200, { check: await testClaudeKey(env.qlook_claude_key, claudeModel(env), { research: true }) });
         }
 
-        if (route === "/gemini-key" && req.method === "PUT") {
+        if (route === "/openai-key" && req.method === "PUT") {
             const { key, skipCheck } = await readJson(req);
             const trimmed = String(key || "").trim();
-            const check = await testGeminiKey(trimmed);
+            const check = await testOpenAIKey(trimmed, openaiModel(env), { fetchImpl });
             if (!check.valid && check.reachable && !skipCheck) {
-                return sendJson(res, 422, { error: `Google rejected this key: ${check.message}`, check });
+                return sendJson(res, 422, { error: `OpenAI rejected this key: ${check.message}`, check });
             }
-            const saved = settings.setGeminiKey(trimmed);
+            const saved = settings.setOpenAIKey(trimmed);
             if (saved.error) return sendJson(res, 400, { error: saved.error });
-            return sendJson(res, 200, { gemini: settings.geminiStatus(), check });
+            return sendJson(res, 200, { openai: settings.openaiStatus(), check });
         }
 
-        if (route === "/gemini-key" && req.method === "DELETE") {
-            settings.clearGeminiKey();
-            return sendJson(res, 200, { gemini: settings.geminiStatus() });
+        if (route === "/openai-key" && req.method === "DELETE") {
+            settings.clearOpenAIKey();
+            return sendJson(res, 200, { openai: settings.openaiStatus() });
         }
 
-        if (route === "/gemini-key/test" && req.method === "POST") {
-            if (!env.qlook_key) return sendJson(res, 200, { check: { valid: false, message: "No key is configured" } });
-            return sendJson(res, 200, { check: await testGeminiResearch(env.qlook_key) });
+        // Listing the model proves the key works but not that the account has credit,
+        // so the test also runs one tiny web-search request and reports OpenAI's reason.
+        if (route === "/openai-key/test" && req.method === "POST") {
+            if (!env.qlook_openai_key) return sendJson(res, 200, { check: { valid: false, message: "No key is configured" } });
+            return sendJson(res, 200, { check: await testOpenAIKey(env.qlook_openai_key, openaiModel(env), { research: true, fetchImpl }) });
         }
 
         if (route === "/password" && req.method === "PUT") {

@@ -152,10 +152,11 @@ function fakeRedis(seen = []) {
 }
 
 async function withEnv(options, run) {
-    const names = ["qlook_key", "qlook_claude_key", "QL_PROVIDER", "QL_CLAUDE_MODEL", "QL_CATALOG", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "QL_MAX_DISCUSS_PER_DAY"];
+    const names = ["qlook_openai_key", "qlook_claude_key", "QL_PROVIDER", "QL_CLAUDE_MODEL", "QL_CATALOG", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "QL_MAX_DISCUSS_PER_DAY"];
     const old = Object.fromEntries(names.map((name) => [name, process.env[name]]));
     for (const name of names) delete process.env[name];
     Object.assign(process.env, {
+        QL_PROVIDER: "claude",
         qlook_claude_key: "sk-ant-test-only-key-0123456789",
         UPSTASH_REDIS_REST_URL: "https://redis.example",
         UPSTASH_REDIS_REST_TOKEN: "test-only-token",

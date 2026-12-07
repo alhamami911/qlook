@@ -6,7 +6,7 @@ const { seenLinks, rememberLinks } = require("./seen-store");
 const { createUsageEvent, storeUsage, dailySpendUsd, addDailySpend, recordRecent } = require("./usage-store");
 const { buildResearchPrompt, validateRequest, validateResearchResult, applyCatalogue, catalogueChunks, normalizePublicUrl, partitionEligible, RESEARCH_SCHEMA } = require("./research");
 const { collectCandidates } = require("./sources/catalog");
-const { runGeminiResearch } = require("./providers/gemini");
+const { runOpenAIResearch } = require("./providers/openai");
 const { runClaudeResearch } = require("./providers/claude");
 const { dropClosedListings } = require("./listing-check");
 const { runPipeline } = require("./pipeline");
@@ -27,7 +27,7 @@ async function chargeAndStatus(config, event, usd, personal) {
     }
 }
 
-const PROVIDER_LABELS = { claude: "Claude", gemini: "Gemini" };
+const PROVIDER_LABELS = { claude: "Claude", openai: "OpenAI" };
 
 // Marketplaces without a public search API are reached through web search,
 // limited to their own domains. CodeCanyon joins them when no Envato token is set.
@@ -77,11 +77,7 @@ function jsonResponse(statusCode, payload, extraHeaders = {}) {
 async function persistRequest(config, fields, usage, grounded) {
     const event = createUsageEvent({ provider: config.provider, model: config.model, ...fields, usage: usage || null, grounded });
     const stored = await storeUsage(config, event, grounded);
-    const costs = estimateCosts(
-        usage,
-        config,
-        grounded && stored.groundedPromptsToday > config.searchFreeDailyPrompts
-    );
+    const costs = estimateCosts(usage, config);
     event.groundedPromptsToday = stored.groundedPromptsToday;
     event.estimatedCosts = costs;
     event.spentTodayUsd = await addDailySpend(config, Number(costs.totalUsd));
@@ -281,7 +277,7 @@ exports.handler = async function (event) {
     if (!config.apiKey) {
         console.error(`${label} API key is not configured`);
         return jsonResponse(503, {
-            errorCode: config.provider === "claude" ? "CLAUDE_KEY_MISSING" : "GEMINI_KEY_MISSING",
+            errorCode: config.provider === "claude" ? "CLAUDE_KEY_MISSING" : "OPENAI_KEY_MISSING",
             error: `${label} service is not configured`
         });
     }
@@ -374,18 +370,26 @@ exports.handler = async function (event) {
             allowedDomains: webDomains,
             schema: RESEARCH_SCHEMA
         })
-        : await runGeminiResearch(config, prompt);
+        : await runOpenAIResearch(config, prompt, {
+            maxSearches: searchAllowance(config, request.opportunityCount) + (shown.size ? 2 : 0)
+        });
     const elapsedMs = Date.now() - startedAt;
     const baseFields = { requestedCount: request.opportunityCount, language: request.language, elapsedMs };
     console.log(`${label} research finished`, result.ok ? "ok" : result.kind, `${elapsedMs}ms`, `${result.sources?.length || 0} sources`);
 
     if (!result.ok) {
+        // A failed search is not charged to the visitor's daily searches.
+        await refundRateLimit(event, config).catch(() => {});
         await persistFailure(config, {
             ...baseFields,
             providerStatus: result.status,
-            outcome: result.kind === "quota" ? "provider_quota_exceeded" : result.kind
+            outcome: result.kind === "quota" ? "provider_quota_exceeded" : result.kind === "auth" ? "provider_key_rejected" : result.kind
         }, result.usage, false);
         console.error(`${label} request failed`, result.kind, result.status || "", result.message);
+        if (result.kind === "auth") {
+            console.error(`${label.toUpperCase()} API KEY REJECTED`, result.status, "- save a working key in /admin");
+            return jsonResponse(503, { errorCode: "AI_SERVICE_DOWN", error: "Search is temporarily unavailable." });
+        }
         if (result.kind === "timeout" || result.kind === "network") {
             const timedOut = result.kind === "timeout";
             return jsonResponse(timedOut ? 504 : 502, {

@@ -4,7 +4,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } = require("node:crypto");
 
-const KEY_PATTERN = /^[A-Za-z0-9_\-.]{20,200}$/;
+// OpenAI keys start with sk- (sk-proj-, sk-svcacct-, ...); sk-ant- is a Claude key.
+const OPENAI_KEY_PATTERN = /^sk-(?!ant-)[A-Za-z0-9_\-]{20,300}$/;
 const CLAUDE_KEY_PATTERN = /^sk-ant-[A-Za-z0-9_\-]{20,300}$/;
 const ENVATO_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,43}$/;
 const MIN_PASSWORD_LENGTH = 12;
@@ -32,7 +33,7 @@ function maskKey(key) {
     return key.length <= 10 ? "••••" : `${key.slice(0, 4)}••••${key.slice(-4)}`;
 }
 
-// Settings that admins change at runtime (Gemini key, admin password) live in a
+// Settings that admins change at runtime (API keys, admin password) live in a
 // JSON file on the data volume, so nobody needs shell access to rotate them.
 function createSettingsStore({ dataDir, env = process.env }) {
     const file = path.join(dataDir, "settings.json");
@@ -45,6 +46,11 @@ function createSettingsStore({ dataDir, env = process.env }) {
             if (error.code !== "ENOENT") throw error;
             state = {};
         }
+        // Gemini was replaced by OpenAI. Its key is never reused and is dropped from
+        // the file at the next save; a provider saved as "gemini" now means OpenAI.
+        delete state.geminiKey;
+        delete state.geminiKeyUpdatedAt;
+        if (state.provider === "gemini") state.provider = "openai";
         applyToEnv();
         return state;
     }
@@ -58,7 +64,7 @@ function createSettingsStore({ dataDir, env = process.env }) {
 
     // The research handler reads its keys and provider from process.env; values saved
     // from the admin page take precedence over ones supplied by the environment.
-    const envKey = env.qlook_key;
+    const envOpenAIKey = env.qlook_openai_key;
     const envClaudeKey = env.qlook_claude_key;
     const envProvider = env.QL_PROVIDER;
     const envClaudeModel = env.QL_CLAUDE_MODEL;
@@ -69,36 +75,36 @@ function createSettingsStore({ dataDir, env = process.env }) {
         else delete env[name];
     }
     function applyToEnv() {
-        applyValue("qlook_key", state.geminiKey, envKey);
+        applyValue("qlook_openai_key", state.openaiKey, envOpenAIKey);
         applyValue("qlook_claude_key", state.claudeKey, envClaudeKey);
         applyValue("QL_PROVIDER", state.provider, envProvider);
         applyValue("QL_CLAUDE_MODEL", state.claudeModel, envClaudeModel);
         applyValue("qlook_envato_token", state.envatoToken, envEnvatoToken);
     }
 
-    function geminiStatus() {
-        const source = state.geminiKey ? "admin" : envKey ? "environment" : null;
+    function openaiStatus() {
+        const source = state.openaiKey ? "admin" : envOpenAIKey ? "environment" : null;
         return {
             configured: Boolean(source),
             source,
-            masked: maskKey(state.geminiKey || envKey),
-            updatedAt: state.geminiKey ? state.geminiKeyUpdatedAt || null : null
+            masked: maskKey(state.openaiKey || envOpenAIKey),
+            updatedAt: state.openaiKey ? state.openaiKeyUpdatedAt || null : null
         };
     }
 
-    function setGeminiKey(key) {
+    function setOpenAIKey(key) {
         const value = String(key || "").trim();
-        if (!KEY_PATTERN.test(value)) return { error: "That does not look like a Gemini API key" };
-        state.geminiKey = value;
-        state.geminiKeyUpdatedAt = new Date().toISOString();
+        if (!OPENAI_KEY_PATTERN.test(value)) return { error: "That does not look like an OpenAI API key (it starts with sk-)" };
+        state.openaiKey = value;
+        state.openaiKeyUpdatedAt = new Date().toISOString();
         save();
         applyToEnv();
         return { ok: true };
     }
 
-    function clearGeminiKey() {
-        delete state.geminiKey;
-        delete state.geminiKeyUpdatedAt;
+    function clearOpenAIKey() {
+        delete state.openaiKey;
+        delete state.openaiKeyUpdatedAt;
         save();
         applyToEnv();
     }
@@ -393,9 +399,9 @@ function createSettingsStore({ dataDir, env = process.env }) {
 
     return {
         load,
-        geminiStatus,
-        setGeminiKey,
-        clearGeminiKey,
+        openaiStatus,
+        setOpenAIKey,
+        clearOpenAIKey,
         claudeStatus,
         setClaudeKey,
         clearClaudeKey,

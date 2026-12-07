@@ -202,7 +202,7 @@ exports.handler = async function (event) {
     // Cost accounting for the admin page; a storage hiccup never loses the answer.
     try {
         const usageEvent = createUsageEvent({ provider: config.provider, model: config.model, kind: "discuss", outcome: "success", elapsedMs: Date.now() - startedAt, usage, grounded: false });
-        usageEvent.estimatedCosts = estimateCosts(usage, config, false);
+        usageEvent.estimatedCosts = estimateCosts(usage, config);
         usageEvent.spentTodayUsd = await addDailySpend(config, Number(usageEvent.estimatedCosts.totalUsd));
         if (event.plan) await chargeAccess(config, event.plan, who, Number(usageEvent.estimatedCosts.totalUsd));
         await storeUsage(config, usageEvent, false);

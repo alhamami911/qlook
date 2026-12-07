@@ -8,22 +8,22 @@ const path = require("node:path");
 const { createApp } = require("../server");
 const { setClientFactory } = require("../server/providers/claude");
 
-const VALID_KEY = "AIzaTestKey_0123456789abcdefghij";
+const VALID_KEY = "sk-proj-TestKey_0123456789abcdefghij";
 
 async function withServer(run, { envOverrides = {}, fetchImpl } = {}) {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "qlook-"));
-    const names = ["qlook_key", "qlook_claude_key", "QL_PROVIDER", "QL_CLAUDE_MODEL", "ADMIN_PASSWORD", "SESSION_SECRET", "GIT_SHA"];
+    const names = ["qlook_openai_key", "qlook_claude_key", "QL_PROVIDER", "QL_CLAUDE_MODEL", "ADMIN_PASSWORD", "SESSION_SECRET", "GIT_SHA"];
     const oldValues = Object.fromEntries(names.map((name) => [name, process.env[name]]));
     for (const name of names) delete process.env[name];
     Object.assign(process.env, { ADMIN_PASSWORD: "initial-admin-password", SESSION_SECRET: "test-secret", GIT_SHA: "abc1234def" }, envOverrides);
 
-    const googleFetch = fetchImpl || (async (url, options) => ({
-        ok: options.headers["x-goog-api-key"] === VALID_KEY,
-        status: options.headers["x-goog-api-key"] === VALID_KEY ? 200 : 400,
-        json: async () => ({ error: { message: "API key not valid" } })
+    const openaiFetch = fetchImpl || (async (url, options) => ({
+        ok: options.headers.Authorization === `Bearer ${VALID_KEY}`,
+        status: options.headers.Authorization === `Bearer ${VALID_KEY}` ? 200 : 401,
+        json: async () => ({ error: { message: "Incorrect API key provided", type: "invalid_request_error", code: "invalid_api_key" } })
     }));
     const start = () => new Promise((resolve) => {
-        const server = createApp({ dataDir, fetchImpl: googleFetch });
+        const server = createApp({ dataDir, fetchImpl: openaiFetch });
         server.listen(0, "127.0.0.1", () => resolve(server));
     });
     let server = await start();
@@ -76,7 +76,7 @@ test("serves the app, admin page and health check", async () => {
         const index = await call("/");
         assert.equal(index.status, 200);
         assert.match(index.data, /fetch\('\/api\/generate'/);
-        assert.doesNotMatch(index.data, /admin\/api|ADMIN_PASSWORD|qlook_key/);
+        assert.doesNotMatch(index.data, /admin\/api|ADMIN_PASSWORD|qlook_\w*key/);
         assert.equal(index.headers.get("x-frame-options"), "DENY");
         assert.match(index.headers.get("content-security-policy"), /frame-ancestors 'none'/);
         assert.equal(index.headers.get("strict-transport-security"), null);
@@ -107,7 +107,7 @@ test("serves the app, admin page and health check", async () => {
 test("admin API requires a session and rejects wrong passwords", async () => {
     await withServer(async ({ call }) => {
         assert.equal((await call("/admin/api/settings")).status, 401);
-        assert.equal((await call("/admin/api/gemini-key", { method: "PUT", body: { key: VALID_KEY } })).status, 401);
+        assert.equal((await call("/admin/api/openai-key", { method: "PUT", body: { key: VALID_KEY } })).status, 401);
         assert.equal((await call("/admin/api/login", { method: "POST", body: { password: "nope" } })).status, 401);
         assert.equal((await call("/admin/api/settings", { cookie: "ql_admin=9999999999999.forged" })).status, 401);
     });
@@ -123,7 +123,7 @@ test("locks out an IP after repeated failed logins", async () => {
     });
 });
 
-test("saves a checked Gemini key, applies it immediately, and keeps it across restarts", async () => {
+test("saves a checked OpenAI key, applies it immediately, and keeps it across restarts", async () => {
     await withServer(async (ctx) => {
         const secureLogin = await ctx.call("/admin/api/login", {
             method: "POST", body: { password: "initial-admin-password" }, headers: { "X-Forwarded-Proto": "https" }
@@ -131,54 +131,61 @@ test("saves a checked Gemini key, applies it immediately, and keeps it across re
         assert.match(secureLogin.headers.get("set-cookie"), /HttpOnly; SameSite=Strict;.*Secure/);
         const cookie = await ctx.login();
         const empty = await ctx.call("/admin/api/settings", { cookie });
-        assert.equal(empty.data.gemini.configured, false);
+        assert.equal(empty.data.openai.configured, false);
+        assert.equal(empty.data.openai.model, "gpt-6-luna");
+        assert.equal(empty.data.research.provider, "openai");
 
-        const rejected = await ctx.call("/admin/api/gemini-key", { method: "PUT", cookie, body: { key: "AIzaWrongKey_0123456789abcdefgh" } });
+        const rejected = await ctx.call("/admin/api/openai-key", { method: "PUT", cookie, body: { key: "sk-proj-WrongKey_0123456789abcdefgh" } });
         assert.equal(rejected.status, 422);
-        assert.equal(process.env.qlook_key, undefined);
+        assert.match(rejected.data.error, /OpenAI rejected this key: Incorrect API key/);
+        assert.equal(process.env.qlook_openai_key, undefined);
+        // A Claude key is refused even when the check is skipped.
+        const claudeKey = await ctx.call("/admin/api/openai-key", { method: "PUT", cookie, body: { key: "sk-ant-api03-0123456789abcdefghij", skipCheck: true } });
+        assert.equal(claudeKey.status, 400);
 
-        const saved = await ctx.call("/admin/api/gemini-key", { method: "PUT", cookie, body: { key: ` ${VALID_KEY} ` } });
+        const saved = await ctx.call("/admin/api/openai-key", { method: "PUT", cookie, body: { key: ` ${VALID_KEY} ` } });
         assert.equal(saved.status, 200);
         assert.equal(saved.data.check.valid, true);
-        assert.equal(saved.data.gemini.masked, "AIza••••ghij");
-        assert.equal(saved.data.gemini.source, "admin");
-        assert.equal(process.env.qlook_key, VALID_KEY);
+        assert.equal(saved.data.openai.masked, "sk-p••••ghij");
+        assert.equal(saved.data.openai.source, "admin");
+        assert.equal(process.env.qlook_openai_key, VALID_KEY);
         assert.ok(!JSON.stringify(saved.data).includes(VALID_KEY));
 
         const file = path.join(ctx.dataDir, "settings.json");
         if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 
-        delete process.env.qlook_key;
+        delete process.env.qlook_openai_key;
         await ctx.restart();
-        assert.equal(process.env.qlook_key, VALID_KEY);
+        assert.equal(process.env.qlook_openai_key, VALID_KEY);
 
-        const removed = await ctx.call("/admin/api/gemini-key", { method: "DELETE", cookie });
-        assert.equal(removed.data.gemini.configured, false);
-        assert.equal(process.env.qlook_key, undefined);
+        const removed = await ctx.call("/admin/api/openai-key", { method: "DELETE", cookie });
+        assert.equal(removed.data.openai.configured, false);
+        assert.equal(process.env.qlook_openai_key, undefined);
     });
 });
 
-test("key test runs a grounded research request and reports Google's reason", async () => {
+test("key test runs a web-search request and reports that the account has no credit", async () => {
     const calls = [];
     const fetchImpl = async (url, options) => {
         calls.push({ url, body: options.body });
-        if (url.endsWith(":generateContent")) {
-            return { ok: false, status: 400, json: async () => ({ error: { message: "Search grounding is not enabled for this project" } }) };
+        if (url.endsWith("/v1/responses")) {
+            return { ok: false, status: 429, json: async () => ({ error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", code: "insufficient_quota" } }) };
         }
-        return { ok: options.headers["x-goog-api-key"] === VALID_KEY, status: 200, json: async () => ({}) };
+        return { ok: options.headers.Authorization === `Bearer ${VALID_KEY}`, status: 200, json: async () => ({ id: "gpt-6-luna" }) };
     };
     await withServer(async (ctx) => {
         const cookie = await ctx.login();
-        const empty = await ctx.call("/admin/api/gemini-key/test", { method: "POST", cookie });
+        const empty = await ctx.call("/admin/api/openai-key/test", { method: "POST", cookie });
         assert.equal(empty.data.check.valid, false);
-        assert.equal((await ctx.call("/admin/api/gemini-key", { method: "PUT", cookie, body: { key: VALID_KEY } })).status, 200);
-        const tested = await ctx.call("/admin/api/gemini-key/test", { method: "POST", cookie });
+        assert.equal((await ctx.call("/admin/api/openai-key", { method: "PUT", cookie, body: { key: VALID_KEY } })).status, 200);
+        const tested = await ctx.call("/admin/api/openai-key/test", { method: "POST", cookie });
         assert.equal(tested.data.check.valid, false);
         assert.equal(tested.data.check.research, false);
-        assert.match(tested.data.check.message, /research requests fail: Search grounding is not enabled/);
+        assert.match(tested.data.check.message, /research requests fail: no credit .*exceeded your current quota/);
         assert.ok(!JSON.stringify(tested.data).includes(VALID_KEY));
-        const research = calls.find((call) => call.url.endsWith(":generateContent"));
-        assert.ok(JSON.parse(research.body).tools[0].googleSearch);
+        assert.equal(calls[0].url, "https://api.openai.com/v1/models/gpt-6-luna");
+        const research = calls.find((call) => call.url.endsWith("/v1/responses"));
+        assert.deepEqual(JSON.parse(research.body).tools, [{ type: "web_search" }]);
     }, { fetchImpl });
 });
 
@@ -201,7 +208,7 @@ test("admin saves a checked Claude key and switches provider and model", async (
         await withServer(async (ctx) => {
             const cookie = await ctx.login();
             const initial = await ctx.call("/admin/api/settings", { cookie });
-            assert.equal(initial.data.research.provider, "claude");
+            assert.equal(initial.data.research.provider, "openai");
             assert.equal(initial.data.claude.model, "claude-haiku-5-5");
             assert.equal(initial.data.claude.configured, false);
 
@@ -218,7 +225,7 @@ test("admin saves a checked Claude key and switches provider and model", async (
             const tested = await ctx.call("/admin/api/claude-key/test", { method: "POST", cookie });
             assert.deepEqual(tested.data.check, { valid: true, research: true });
 
-            const badProvider = await ctx.call("/admin/api/provider", { method: "PUT", cookie, body: { provider: "openai", claudeModel: "claude-haiku-5-5" } });
+            const badProvider = await ctx.call("/admin/api/provider", { method: "PUT", cookie, body: { provider: "gemini", claudeModel: "claude-haiku-5-5" } });
             assert.equal(badProvider.status, 400);
             const switched = await ctx.call("/admin/api/provider", { method: "PUT", cookie, body: { provider: "claude", claudeModel: "claude-sonnet-5-5" } });
             assert.deepEqual(switched.data.research, { provider: "claude", claudeModel: "claude-sonnet-5-5" });
@@ -236,19 +243,41 @@ test("admin saves a checked Claude key and switches provider and model", async (
     assert.ok(checked.every((entry) => entry.model.startsWith("claude-")));
 });
 
+test("a settings file saved for Gemini loads as OpenAI without reusing the Gemini key", async () => {
+    await withServer(async (ctx) => {
+        const file = path.join(ctx.dataDir, "settings.json");
+        fs.writeFileSync(file, JSON.stringify({ provider: "gemini", geminiKey: "AIzaOldGeminiKey_0123456789abcdef", geminiKeyUpdatedAt: "2026-01-01T00:00:00.000Z", claudeModel: "claude-haiku-5-5" }));
+        await ctx.restart();
+        const cookie = await ctx.login();
+        const settings = await ctx.call("/admin/api/settings", { cookie });
+        assert.equal(settings.status, 200);
+        assert.equal(settings.data.research.provider, "openai");
+        assert.equal(settings.data.openai.configured, false);
+        assert.equal(process.env.qlook_openai_key, undefined);
+        const generate = await ctx.call("/api/generate", { method: "POST", body: { settings: "x", opportunityCount: 5 } });
+        assert.equal(generate.data.errorCode, "OPENAI_KEY_MISSING");
+
+        assert.equal((await ctx.call("/admin/api/openai-key", { method: "PUT", cookie, body: { key: VALID_KEY } })).status, 200);
+        const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+        assert.equal(saved.openaiKey, VALID_KEY);
+        assert.equal(saved.provider, "openai");
+        assert.equal(saved.geminiKey, undefined, "the old Gemini key is dropped at the next save");
+    });
+});
+
 test("rejects cross-site admin writes", async () => {
     await withServer(async (ctx) => {
         const noHeaderLogin = await ctx.call("/admin/api/login", { method: "POST", body: { password: "initial-admin-password" }, csrf: false });
         assert.equal(noHeaderLogin.status, 403);
         const cookie = await ctx.login();
-        const noHeaderWrite = await ctx.call("/admin/api/gemini-key", { method: "PUT", cookie, body: { key: VALID_KEY }, csrf: false });
+        const noHeaderWrite = await ctx.call("/admin/api/openai-key", { method: "PUT", cookie, body: { key: VALID_KEY }, csrf: false });
         assert.equal(noHeaderWrite.status, 403);
-        assert.equal((await ctx.call("/admin/api/gemini-key", { method: "DELETE", cookie, csrf: false })).status, 403);
-        const result = await ctx.call("/admin/api/gemini-key", {
+        assert.equal((await ctx.call("/admin/api/openai-key", { method: "DELETE", cookie, csrf: false })).status, 403);
+        const result = await ctx.call("/admin/api/openai-key", {
             method: "PUT", cookie, body: { key: VALID_KEY }, headers: { Origin: "https://evil.example" }
         });
         assert.equal(result.status, 403);
-        assert.equal(process.env.qlook_key, undefined);
+        assert.equal(process.env.qlook_openai_key, undefined);
     });
 });
 
@@ -272,7 +301,7 @@ test("generate endpoint runs the research handler", async () => {
     await withServer(async ({ call }) => {
         const missingKey = await call("/api/generate", { method: "POST", body: { settings: "x", opportunityCount: 5 } });
         assert.equal(missingKey.status, 503);
-        assert.equal(missingKey.data.errorCode, "CLAUDE_KEY_MISSING");
+        assert.equal(missingKey.data.errorCode, "OPENAI_KEY_MISSING");
         assert.equal((await call("/api/generate")).status, 405);
     });
 });

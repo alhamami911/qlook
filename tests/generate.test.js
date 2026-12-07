@@ -34,12 +34,38 @@ function mockResponse(data, status = 200) {
     return { ok: status >= 200 && status < 300, status, json: async () => data };
 }
 
-async function withTestEnvironment(run, overrides = { QL_PROVIDER: "gemini" }) {
-    const names = ["qlook_key", "qlook_claude_key", "QL_PROVIDER", "QL_CLAUDE_MODEL", "QL_CATALOG", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"];
+// A Responses API reply: one web search, then the message with its url_citation annotations.
+function openaiReply(text, citations = [], extra = {}) {
+    return {
+        id: "resp_test",
+        object: "response",
+        status: "completed",
+        incomplete_details: null,
+        output: [
+            { id: "ws_test", type: "web_search_call", status: "completed", action: { type: "search", query: "saas boilerplate", sources: [{ type: "url", url: "https://consulted.example/page" }] } },
+            {
+                id: "msg_test",
+                type: "message",
+                role: "assistant",
+                status: "completed",
+                content: [{
+                    type: "output_text",
+                    text,
+                    annotations: citations.map((chunk) => ({ type: "url_citation", url: chunk.web.uri, title: chunk.web.title, start_index: 0, end_index: 1 }))
+                }]
+            }
+        ],
+        usage: { input_tokens: 1000, output_tokens: 2100, output_tokens_details: { reasoning_tokens: 100 }, total_tokens: 3100 },
+        ...extra
+    };
+}
+
+async function withTestEnvironment(run, overrides = { QL_PROVIDER: "openai" }) {
+    const names = ["qlook_openai_key", "qlook_claude_key", "QL_PROVIDER", "QL_CLAUDE_MODEL", "QL_OPENAI_MODEL", "QL_CATALOG", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"];
     const oldValues = Object.fromEntries(names.map((name) => [name, process.env[name]]));
     for (const name of names) delete process.env[name];
     Object.assign(process.env, {
-        qlook_key: "test-only-key",
+        qlook_openai_key: "sk-test-only-key",
         UPSTASH_REDIS_REST_URL: "https://redis.example",
         UPSTASH_REDIS_REST_TOKEN: "test-only-token",
         QL_CATALOG: "off"
@@ -98,18 +124,19 @@ test("rejects invalid JSON and caps results to the requested count", () => {
 });
 
 test("separates model and search cost estimates", () => {
-    const gemini = getConfig({ QL_PROVIDER: "gemini" });
-    assert.deepEqual(estimateCosts({ promptTokenCount: 1000000, candidatesTokenCount: 1000000 }, gemini, true), {
-        modelUsd: "4.500000",
-        searchUsd: "0.035000",
-        totalUsd: "4.535000",
+    // OpenAI bills each web search ($10 per 1,000) on top of GPT-6 Luna token prices.
+    const openai = getConfig({});
+    assert.deepEqual(estimateCosts({ promptTokenCount: 1000000, candidatesTokenCount: 900000, thoughtsTokenCount: 100000, webSearchRequests: 2 }, openai), {
+        modelUsd: "0.600000",
+        searchUsd: "0.020000",
+        totalUsd: "0.620000",
         estimateBasis: "conservative_list_price"
     });
-    assert.equal(estimateCosts({ promptTokenCount: 1000, candidatesTokenCount: 1000 }, gemini, false).searchUsd, "0.000000");
+    assert.equal(estimateCosts({ promptTokenCount: 1000, candidatesTokenCount: 1000 }, openai).searchUsd, "0.000000");
 
     // Claude bills each web search ($10 per 1,000) on top of Haiku 5.5 token prices.
-    const claude = getConfig({});
-    assert.deepEqual(estimateCosts({ promptTokenCount: 1000000, candidatesTokenCount: 1000000, webSearchRequests: 3 }, claude, true), {
+    const claude = getConfig({ QL_PROVIDER: "claude" });
+    assert.deepEqual(estimateCosts({ promptTokenCount: 1000000, candidatesTokenCount: 1000000, webSearchRequests: 3 }, claude), {
         modelUsd: "0.600000",
         searchUsd: "0.030000",
         totalUsd: "0.630000",
@@ -176,21 +203,30 @@ test("live listing check drops sold Flippa listings and keeps other sources", as
     }
 });
 
-test("defaults to Claude Haiku 5.5 and validates provider and model settings", () => {
-    const defaults = getConfig({ qlook_claude_key: "sk-ant-test", qlook_key: "AIza-test" });
-    assert.equal(defaults.provider, "claude");
-    assert.equal(defaults.model, "claude-haiku-5-5");
-    assert.equal(defaults.apiKey, "sk-ant-test");
-    assert.equal(defaults.requestTimeoutMs, 75000);
-    assert.equal(getConfig({ QL_CLAUDE_MODEL: "claude-sonnet-5-5" }).model, "claude-sonnet-5-5");
-    assert.throws(() => getConfig({ QL_CLAUDE_MODEL: "claude-unknown" }), /QL_CLAUDE_MODEL/);
-    assert.throws(() => getConfig({ QL_PROVIDER: "openai" }), /QL_PROVIDER/);
+test("defaults to OpenAI GPT-6 Luna and validates provider and model settings", () => {
+    const defaults = getConfig({ qlook_claude_key: "sk-ant-test", qlook_openai_key: "sk-proj-test", qlook_key: "AIza-old-gemini-key" });
+    assert.equal(defaults.provider, "openai");
+    assert.equal(defaults.model, "gpt-6-luna");
+    assert.equal(defaults.apiKey, "sk-proj-test");
+    assert.equal(defaults.openaiEffort, "low");
+    assert.equal(defaults.requestTimeoutMs, 60000);
+    assert.equal(getConfig({ QL_OPENAI_MODEL: "gpt-6.1-terra" }).model, "gpt-6.1-terra");
+    assert.equal(getConfig({ QL_OPENAI_MODEL: "gpt-6.1-terra" }).inputUsdPerMillionTokens, 1);
+    assert.throws(() => getConfig({ QL_OPENAI_MODEL: "../evil" }), /QL_OPENAI_MODEL/);
+    assert.throws(() => getConfig({ QL_OPENAI_EFFORT: "extreme" }), /QL_OPENAI_EFFORT/);
+    assert.throws(() => getConfig({ QL_PROVIDER: "mistral" }), /QL_PROVIDER/);
 
-    const gemini = getConfig({ QL_PROVIDER: "gemini", qlook_key: "AIza-test" });
-    assert.equal(gemini.model, "gemini-3.8-flash");
-    assert.equal(gemini.apiKey, "AIza-test");
-    assert.equal(getConfig({ QL_PROVIDER: "gemini", QL_GEMINI_MODEL: "gemini-3.8-pro" }).model, "gemini-3.8-pro");
-    assert.throws(() => getConfig({ QL_PROVIDER: "gemini", QL_GEMINI_MODEL: "../evil" }), /QL_GEMINI_MODEL/);
+    // A provider saved as Gemini now runs on OpenAI, and the old Gemini key is never used.
+    const legacy = getConfig({ QL_PROVIDER: "gemini", qlook_key: "AIza-old-gemini-key" });
+    assert.equal(legacy.provider, "openai");
+    assert.equal(legacy.apiKey, undefined);
+
+    const claude = getConfig({ QL_PROVIDER: "claude", qlook_claude_key: "sk-ant-test" });
+    assert.equal(claude.model, "claude-haiku-5-5");
+    assert.equal(claude.apiKey, "sk-ant-test");
+    assert.equal(claude.requestTimeoutMs, 75000);
+    assert.equal(getConfig({ QL_PROVIDER: "claude", QL_CLAUDE_MODEL: "claude-sonnet-5-5" }).model, "claude-sonnet-5-5");
+    assert.throws(() => getConfig({ QL_PROVIDER: "claude", QL_CLAUDE_MODEL: "claude-unknown" }), /QL_CLAUDE_MODEL/);
 });
 
 test("drops sold or ended listings and classifies commercial SaaS use from evidence", () => {
@@ -266,7 +302,7 @@ test("extracts the JSON object when the model adds text around it", () => {
     assert.equal(validateResearchResult("no json at all", [], 5).errorCode, "INVALID_MODEL_JSON");
 });
 
-test("prompt requests JSON without asking Gemini for schema-enforced tool output", () => {
+test("prompt requests JSON without asking OpenAI for schema-enforced tool output", () => {
     const prompt = buildResearchPrompt({ settings: "budget test", opportunityCount: 10, language: "ar", filters: [] });
     assert.match(prompt, /Return ONLY a JSON object in Arabic/);
     assert.match(prompt, /Produce at most 13 candidates/);
@@ -280,13 +316,13 @@ test("handler rejects missing key and invalid input without calling providers", 
         let fetchCalls = 0;
         global.fetch = async () => { fetchCalls += 1; throw new Error("unexpected network request"); };
         try {
-            delete process.env.qlook_key;
+            delete process.env.qlook_openai_key;
             const { handler } = require("../server/generate");
             const missingKey = await handler({ httpMethod: "POST", body: "{}" });
             assert.equal(missingKey.statusCode, 503);
-            assert.equal(JSON.parse(missingKey.body).errorCode, "GEMINI_KEY_MISSING");
+            assert.equal(JSON.parse(missingKey.body).errorCode, "OPENAI_KEY_MISSING");
 
-            process.env.qlook_key = "test-only-key";
+            process.env.qlook_openai_key = "sk-test-only-key";
             const invalidInput = await handler({ httpMethod: "POST", body: JSON.stringify({ settings: "x", opportunityCount: 4 }) });
             assert.equal(invalidInput.statusCode, 400);
             assert.equal(JSON.parse(invalidInput.body).errorCode, "INVALID_OPPORTUNITY_COUNT");
@@ -306,21 +342,20 @@ test("mocked handler accepts 5, 10, and 20 results and returns per-opportunity c
                 const command = JSON.parse(options.body);
                 return mockResponse({ result: command[1].includes("local results") ? [1, 1, 1] : Number(command[6]) ? 1 : 0 });
             }
-            assert.match(String(url), /\/models\/gemini-3\.8-flash:generateContent$/);
+            assert.equal(String(url), "https://api.openai.com/v1/responses");
+            assert.equal(options.method, "POST");
+            assert.equal(options.headers.Authorization, "Bearer sk-test-only-key");
             const request = JSON.parse(options.body);
-            lastPrompt = request.contents[0].parts[0].text;
-            assert.equal(request.tools[0].googleSearch !== undefined, true);
-            assert.equal(request.generationConfig.maxOutputTokens, getConfig({ QL_PROVIDER: "gemini" }).maxOutputTokens);
-            const count = Number(request.contents[0].parts[0].text.match(/it shows at most (\d+)/)[1]);
+            lastPrompt = request.input;
+            assert.equal(request.model, "gpt-6-luna");
+            assert.deepEqual(request.tools, [{ type: "web_search" }]);
+            assert.deepEqual(request.reasoning, { effort: "low" });
+            assert.equal(request.temperature, undefined, "reasoning models reject sampling settings");
+            assert.equal(request.max_output_tokens, getConfig({}).maxOutputTokens);
+            assert.ok(request.max_tool_calls >= 6 && request.max_tool_calls <= 12);
+            const count = Number(request.input.match(/it shows at most (\d+)/)[1]);
             const fixture = groundedResults(count);
-            return mockResponse({
-                candidates: [{
-                    finishReason: "STOP",
-                    content: { parts: [{ text: fixture.text }] },
-                    groundingMetadata: { groundingChunks: fixture.chunks }
-                }],
-                usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 2000, thoughtsTokenCount: 100, totalTokenCount: 3100 }
-            });
+            return mockResponse(openaiReply(fixture.text, fixture.chunks));
         };
         try {
             const { handler } = require("../server/generate");
@@ -347,11 +382,11 @@ test("mocked handler accepts 5, 10, and 20 results and returns per-opportunity c
     });
 });
 
-test("handler maps provider quota responses and enforces rate limit before Gemini", async () => {
+test("handler maps provider quota responses and enforces rate limit before OpenAI", async () => {
     await withTestEnvironment(async () => {
         const originalFetch = global.fetch;
         let mode = "quota";
-        let geminiCalls = 0;
+        let openaiCalls = 0;
         global.fetch = async (url, options) => {
             if (String(url).startsWith("https://redis.example")) {
                 const command = JSON.parse(options.body);
@@ -359,10 +394,10 @@ test("handler maps provider quota responses and enforces rate limit before Gemin
                     ? mode === "limited" ? [4, 1, 1] : [1, 1, 1]
                     : 0 });
             }
-            geminiCalls += 1;
+            openaiCalls += 1;
             return mode === "quota"
-                ? mockResponse({ error: { status: "RESOURCE_EXHAUSTED", message: "quota exceeded" } }, 429)
-                : mockResponse({ candidates: [], usageMetadata: {} });
+                ? mockResponse({ error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", param: null, code: "insufficient_quota" } }, 429)
+                : mockResponse(openaiReply(""));
         };
         try {
             const { handler } = require("../server/generate");
@@ -370,20 +405,20 @@ test("handler maps provider quota responses and enforces rate limit before Gemin
             const quota = await handler(input);
             assert.equal(quota.statusCode, 429);
             assert.equal(JSON.parse(quota.body).errorCode, "AI_QUOTA_EXCEEDED");
-            assert.equal(geminiCalls, 1);
+            assert.equal(openaiCalls, 1);
 
             mode = "limited";
             const limited = await handler(input);
             assert.equal(limited.statusCode, 429);
             assert.equal(JSON.parse(limited.body).errorCode, "RATE_LIMITED");
-            assert.equal(geminiCalls, 1);
+            assert.equal(openaiCalls, 1);
         } finally {
             global.fetch = originalFetch;
         }
     });
 });
 
-test("handler converts Gemini timeout into a bounded 504 response", async () => {
+test("handler converts an OpenAI timeout into a bounded 504 response", async () => {
     await withTestEnvironment(async () => {
         const originalFetch = global.fetch;
         global.fetch = async (url, options) => {
@@ -409,6 +444,61 @@ test("handler converts Gemini timeout into a bounded 504 response", async () => 
         }
     });
 });
+test("a rejected OpenAI key says search is down and refunds the attempt", async () => {
+    await withTestEnvironment(async () => {
+        const originalFetch = global.fetch;
+        const refunds = [];
+        global.fetch = async (url, options) => {
+            if (String(url).startsWith("https://redis.example")) {
+                const command = JSON.parse(options.body);
+                if (String(command[1]).includes("DECR")) refunds.push(command[3]);
+                return mockResponse({ result: command[1].includes("local results") ? [1, 1, 1] : 0 });
+            }
+            return mockResponse({ error: { message: "Incorrect API key provided: sk-...", type: "invalid_request_error", param: null, code: "invalid_api_key" } }, 401);
+        };
+        try {
+            const { handler } = require("../server/generate");
+            const response = await handler({
+                httpMethod: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ settings: "UAT", opportunityCount: 5 })
+            });
+            assert.equal(response.statusCode, 503);
+            const data = JSON.parse(response.body);
+            assert.equal(data.errorCode, "AI_SERVICE_DOWN");
+            assert.doesNotMatch(data.error, /try again/i);
+            assert.equal(refunds.length, 1);
+        } finally {
+            global.fetch = originalFetch;
+        }
+    });
+});
+
+test("an OpenAI answer cut off at the output limit asks for fewer opportunities", async () => {
+    await withTestEnvironment(async () => {
+        const originalFetch = global.fetch;
+        global.fetch = async (url, options) => {
+            if (String(url).startsWith("https://redis.example")) {
+                const command = JSON.parse(options.body);
+                return mockResponse({ result: command[1].includes("local results") ? [1, 1, 1] : 0 });
+            }
+            return mockResponse(openaiReply("{\"summary\": \"cut", [], { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }));
+        };
+        try {
+            const { handler } = require("../server/generate");
+            const response = await handler({
+                httpMethod: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ settings: "UAT", opportunityCount: 20 })
+            });
+            assert.equal(response.statusCode, 502);
+            assert.equal(JSON.parse(response.body).errorCode, "OUTPUT_LIMIT_REACHED");
+        } finally {
+            global.fetch = originalFetch;
+        }
+    });
+});
+
 test("licence tiers follow each product's own licence", () => {
     const { commercialUseFor } = require("../server/research");
     const status = (name) => commercialUseFor({ name, status: "verified", sourceUrl: "https://x.example/" }, {}, new Map()).status;
