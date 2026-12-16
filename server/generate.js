@@ -5,11 +5,10 @@ const { checkRateLimit, refundRateLimit, clientHash } = require("./rate-limit");
 const { seenLinks, rememberLinks } = require("./seen-store");
 const { createUsageEvent, storeUsage, dailySpendUsd, addDailySpend, recordRecent } = require("./usage-store");
 const { buildResearchPrompt, validateRequest, validateResearchResult, applyCatalogue, catalogueChunks, normalizePublicUrl, partitionEligible, RESEARCH_SCHEMA } = require("./research");
-const { collectCandidates } = require("./sources/catalog");
-const { runOpenAIResearch } = require("./providers/openai");
+const { runOpenAIResearch, runOpenAIJson } = require("./providers/openai");
 const { runClaudeResearch } = require("./providers/claude");
 const { dropClosedListings } = require("./listing-check");
-const { runPipeline } = require("./pipeline");
+const { runPipeline, cachedKeywords, collectCached } = require("./pipeline");
 const { checkAccess, chargeAccess, accessStatus } = require("./quota");
 
 // Trial limits apply when the server passes the plan: to the signed-in account,
@@ -35,7 +34,8 @@ const WEB_SEARCH_DOMAINS = ["codester.com", "sourceforge.net", "gumroad.com", "a
 
 // Coverage log: what happened on every approved source in this search. A web-only
 // marketplace counts as checked when a query named it or a result came from it.
-function sourceCoverage(catalogueCoverage, webDomains, queries = [], sources = []) {
+// With a domain filter every query searches all of the marketplaces at once.
+function sourceCoverage(catalogueCoverage, webDomains, queries = [], sources = [], filtered = false) {
     const fromApi = catalogueCoverage.map((entry) => ({
         source: entry.source,
         method: "official_api",
@@ -55,7 +55,7 @@ function sourceCoverage(catalogueCoverage, webDomains, queries = [], sources = [
             return host === domain || host.endsWith(`.${domain}`);
         }));
         const name = domain.split(".")[0].toLowerCase();
-        const searched = queries.some((query) => query.toLowerCase().includes(name));
+        const searched = filtered ? queries.length > 0 : queries.some((query) => query.toLowerCase().includes(name));
         return {
             source: domain,
             method: "web_search",
@@ -352,16 +352,21 @@ exports.handler = async function (event) {
     const previouslySeen = (await seenLinks(config, visitor)).map(normalizePublicUrl).filter(Boolean);
     if (config.provider === "claude") return runClaudeSearch(config, request, new Set(request.exclude), visitor, event, new Set(previouslySeen));
     const shown = new Set([...request.exclude, ...previouslySeen]);
+    const startedAt = Date.now();
+    // The description becomes English product keywords first (cached for 30
+    // days), so GitHub, GitLab and the marketplaces are searched for the product
+    // the investor described rather than for the industry dropdown.
+    const keywordUsage = {};
+    const keywords = await cachedKeywords(config, request, startedAt + 12000,
+        (prompt, schema, timeoutMs) => runOpenAIJson(config, prompt, schema, { timeoutMs, usage: keywordUsage }));
+    const searchRequest = keywords ? { ...request, keywords } : request;
     const catalogue = config.catalogEnabled
-        ? await collectCandidates(request, { envatoToken: config.envatoToken, githubToken: config.githubToken })
+        ? await collectCached(config, searchRequest)
         : { candidates: [], coverage: [] };
     // Products already on the visitor's screen are not offered again.
     catalogue.candidates = catalogue.candidates.filter((candidate) => !shown.has(normalizePublicUrl(candidate.url)));
-    const webDomains = config.provider === "claude"
-        ? [...WEB_SEARCH_DOMAINS, ...(config.envatoToken ? [] : ["codecanyon.net"])]
-        : [];
-    const prompt = buildResearchPrompt({ ...request, exclude: [...shown].slice(0, 60), candidates: catalogue.candidates, webDomains });
-    const startedAt = Date.now();
+    const webDomains = [...WEB_SEARCH_DOMAINS, ...(config.envatoToken ? [] : ["codecanyon.net"])];
+    const prompt = buildResearchPrompt({ ...searchRequest, exclude: [...shown].slice(0, 60), candidates: catalogue.candidates, webDomains, domainFilter: config.provider === "openai" });
     const result = config.provider === "claude"
         ? await runClaudeResearch(config, prompt, {
             // Repeat searches need extra queries to get past what the visitor already saw.
@@ -371,8 +376,19 @@ exports.handler = async function (event) {
             schema: RESEARCH_SCHEMA
         })
         : await runOpenAIResearch(config, prompt, {
-            maxSearches: searchAllowance(config, request.opportunityCount) + (shown.size ? 2 : 0)
+            maxSearches: searchAllowance(config, request.opportunityCount) + (shown.size ? 2 : 0),
+            allowedDomains: webDomains,
+            schema: RESEARCH_SCHEMA
+        }).then((first) => {
+            // A model that refuses the domain filter or the schema still gets
+            // the search, in the plain form that has always worked.
+            if (first.ok || first.kind !== "provider_error" || first.status !== 400) return first;
+            console.error("OpenAI rejected the filtered request; retrying without it", first.message);
+            return runOpenAIResearch(config, prompt, { maxSearches: searchAllowance(config, request.opportunityCount) + (shown.size ? 2 : 0) });
         });
+    if (result.usage) {
+        for (const [field, value] of Object.entries(keywordUsage)) result.usage[field] = (result.usage[field] || 0) + value;
+    }
     const elapsedMs = Date.now() - startedAt;
     const baseFields = { requestedCount: request.opportunityCount, language: request.language, elapsedMs };
     console.log(`${label} research finished`, result.ok ? "ok" : result.kind, `${elapsedMs}ms`, `${result.sources?.length || 0} sources`);
@@ -456,7 +472,8 @@ exports.handler = async function (event) {
         provider: config.provider,
         model: config.model,
         elapsedMs,
-        coverage: sourceCoverage(catalogue.coverage, webDomains, result.queries, result.sources),
+        coverage: sourceCoverage(catalogue.coverage, webDomains, result.queries, result.sources, config.provider === "openai"),
+        keywords: keywords || null,
         sources: [...new Map(result.sources
             .filter((source) => source?.uri)
             .map((source) => [source.uri, { title: source.title, url: source.uri }])).values()],

@@ -35,6 +35,14 @@ function mockResponse(data, status = 200) {
 }
 
 // A Responses API reply: one web search, then the message with its url_citation annotations.
+function openaiJsonReply(value) {
+    return {
+        status: "completed",
+        output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value), annotations: [] }] }],
+        usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 }
+    };
+}
+
 function openaiReply(text, citations = [], extra = {}) {
     return {
         id: "resp_test",
@@ -346,9 +354,17 @@ test("mocked handler accepts 5, 10, and 20 results and returns per-opportunity c
             assert.equal(options.method, "POST");
             assert.equal(options.headers.Authorization, "Bearer sk-test-only-key");
             const request = JSON.parse(options.body);
+            // The description is turned into product keywords first.
+            if (!request.tools) {
+                assert.equal(request.text.format.name, "answer");
+                return mockResponse(openaiJsonReply({ query: "uat testing" }));
+            }
             lastPrompt = request.input;
             assert.equal(request.model, "gpt-6-luna");
-            assert.deepEqual(request.tools, [{ type: "web_search" }]);
+            assert.equal(request.tools[0].type, "web_search");
+            assert.ok(request.tools[0].filters.allowed_domains.includes("codester.com"), "search stays on the approved marketplaces");
+            assert.equal(request.text.format.type, "json_schema");
+            assert.match(request.input, /looking for: "uat testing"/);
             assert.deepEqual(request.reasoning, { effort: "low" });
             assert.equal(request.temperature, undefined, "reasoning models reject sampling settings");
             assert.equal(request.max_output_tokens, getConfig({}).maxOutputTokens);
@@ -394,7 +410,7 @@ test("handler maps provider quota responses and enforces rate limit before OpenA
                     ? mode === "limited" ? [4, 1, 1] : [1, 1, 1]
                     : 0 });
             }
-            openaiCalls += 1;
+            if (JSON.parse(options.body).tools) openaiCalls += 1;
             return mode === "quota"
                 ? mockResponse({ error: { message: "You exceeded your current quota, please check your plan and billing details.", type: "insufficient_quota", param: null, code: "insufficient_quota" } }, 429)
                 : mockResponse(openaiReply(""));

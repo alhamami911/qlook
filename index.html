@@ -223,7 +223,8 @@
         .opportunity-section li { margin: 4px 0; }
         .status-label { display: inline-block; padding: 3px 9px; border-radius: 999px; background: var(--secondary-color); font-size: 0.8rem; }
         .card-actions { margin-top: 12px; }
-        .more-row { margin-top: 16px; text-align: center; }
+        .more-row { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; }
+        .more-row .hint { flex-basis: 100%; text-align: center; }
         .more-btn { padding: 10px 20px; font-size: 0.92rem; }
         .table-wrap { margin-top: 16px; max-width: 100%; overflow-x: auto; border: 1px solid var(--border-color); border-radius: 14px; }
         .report-container table.results-table { display: table; width: 100%; margin: 0; font-size: 0.88rem; }
@@ -264,6 +265,22 @@
         .cov-found { color: #1e8e3e; } .cov-no_results { color: var(--text-secondary); } .cov-error, .cov-not_checked { color: #d93025; }
         .coverage-warn { margin: 8px 0 0; color: #d93025; font-weight: 600; }
         .alternatives { padding: 12px 14px; border: 1px dashed var(--border-color); border-radius: 12px; }
+        .searched-for { margin: 2px 0 0; }
+        .searched-terms { font-weight: 600; color: var(--text-primary); }
+        .empty-report { margin-top: 10px; padding: 12px 14px; border: 1px dashed var(--border-color); border-radius: 12px; font-size: 0.92rem; line-height: 1.8; }
+        .empty-report p { margin: 0 0 8px; color: var(--text-secondary); }
+        .empty-report ul { margin: 6px 0 0; padding-inline-start: 22px; }
+        .export-btn { font-size: 0.88rem; }
+        /* Printing (or "save as PDF") shows only the report, with every row visible. */
+        @media print {
+            body * { visibility: hidden; }
+            #reportOutput, #reportOutput * { visibility: visible; }
+            #reportOutput { position: absolute; inset: 0 0 auto 0; width: 100%; }
+            #reportOutput .more-row, #reportOutput .table-bar, #reportOutput .watchlist-actions, #reportOutput .sort-btn::after { display: none !important; }
+            #reportOutput .col-optional, #reportOutput .col-source { display: table-cell !important; }
+            #reportOutput .table-wrap { overflow: visible !important; max-height: none !important; }
+            #reportOutput a::after { content: " (" attr(href) ")"; font-size: 0.75em; word-break: break-all; }
+        }
         .alternatives li { margin: 5px 0; }
         .req-list li { list-style: none; margin-inline-start: -18px; }
         .req-list li::before { content: '○ '; }
@@ -673,7 +690,7 @@
                     none: 'بلا شروط إضافية', go: 'ابدأ البحث', edit: 'تعديل الإجابات',
                     searching: 'أبحث في الأسواق وأحلل الفرص…',
                     steps: ['أبحث في المصادر المعتمدة العشرين، كل مصدر على حدة', 'أقرأ صفحات المنتجات المرشحة', 'أتحقق من الترخيص والخصائص المطلوبة والسعر من نص الصفحات', 'أطبّق شروط الأهلية وأرتب الفرص'],
-                    found: (n) => n ? 'هذه النتائج مرتبة من الأنسب. اضغط على أي صف لقراءة تحليله الكامل.' : 'إليك أقرب الفرص مع سبب عدم تأهل كل منها؛ يمكنك تخفيف الشروط من «تعديل الإعدادات».',
+                    found: (n, review) => n ? 'هذه النتائج مرتبة من الأنسب. اضغط على أي صف لقراءة تحليله الكامل.' : review ? 'إليك أقرب الفرص مع سبب عدم تأهل كل منها؛ يمكنك تخفيف الشروط من «تعديل الإعدادات».' : 'لم أجد منتجات مطابقة هذه المرة. إليك السبب وبعض الاقتراحات لبحث أفضل.',
                     followUp: 'تريد المزيد؟ اطلب 5 فرص إضافية من أسفل النتائج، أو اكتب وصفاً جديداً، أو عدّل الإعدادات.',
                     failed: 'تعذّر إكمال البحث:', retry: 'حاول مرة أخرى', restart: 'بحث جديد',
                     noted: 'سأبحث بهذا الوصف مع إبقاء إعداداتك الحالية.',
@@ -750,7 +767,7 @@
                     none: 'No extra requirements', go: 'Start the search', edit: 'Change answers',
                     searching: 'Searching marketplaces and analysing opportunities…',
                     steps: ['Searching each of the twenty approved sources', 'Reading the candidate product pages', 'Checking licence, required capabilities and price from the page text', 'Applying the eligibility rules and ranking'],
-                    found: (n) => n ? 'Here are the results, best fit first. Click a row to read its full analysis.' : 'Here are the closest matches with the reason each one is not eligible; you can relax the conditions with "Change settings".',
+                    found: (n, review) => n ? 'Here are the results, best fit first. Click a row to read its full analysis.' : review ? 'Here are the closest matches with the reason each one is not eligible; you can relax the conditions with "Change settings".' : 'I found no matching products this time. Here is why, with a few suggestions for a better search.',
                     followUp: 'Want more? Ask for 5 more below the results, type a new description, or change the settings.',
                     failed: 'The search could not finish:', retry: 'Try again', restart: 'New search',
                     noted: 'I will search with this description and keep your current settings.',
@@ -857,6 +874,12 @@
             headlineReview: (n) => n === 1 ? 'وهناك فرصة قريبة واحدة لم تكتمل شروطها؛ تجدها أسفل الجدول مع السبب.' : n === 2 ? 'وهناك فرصتان قريبتان لم تكتمل شروطهما؛ تجدهما أسفل الجدول مع سبب كل منهما.' : `وهناك ${n} ${n <= 10 ? 'فرص قريبة' : 'فرصة قريبة'} لم تكتمل شروطها؛ تجدها أسفل الجدول مع سبب كل منها.`,
             reviewTitle: (n) => `فرص قريبة تحتاج تحققاً منك (${n})`,
             colReason: 'سبب عدم التأهل', searchDetails: 'تفاصيل البحث والمصادر',
+            searchedFor: 'بحثنا في الأسواق عن:',
+            emptyTitle: 'لماذا لم نجد شيئاً، وماذا تجرّب؟',
+            emptyTips: ['اكتب نوع المنتج فقط، مثل «نظام عيادات» أو «متجر متعدد البائعين»، دون تفاصيل كثيرة.', 'خفّف الشروط الإلزامية (مثل White Label أو Multi-tenant) أو ارفع الميزانية.', 'جرّب قطاعاً قريباً؛ كثير من المنتجات تُعرض باسم عام مثل «booking» أو «CRM».'],
+            exportCsv: 'تنزيل Excel (CSV)', exportPrint: 'طباعة / حفظ PDF',
+            csvHeaders: ['الترتيب', 'الحالة', 'المنتج', 'الرابط', 'المصدر', 'السعر', 'الترخيص', 'التشغيل التجاري كـ SaaS', 'سبب عدم التأهل', 'لماذا يناسبك'],
+            csvEligible: 'مؤهلة', csvReview: 'للمراجعة',
             meterNow: (n, at) => `متبقٍ لك: ≈ ${n} ${n >= 3 && n <= 10 ? 'عمليات بحث' : 'عملية بحث'}${at ? ` · يتجدد ${new Date(at).toLocaleString('ar', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}`,
             meterDetails: 'تفاصيل الحدود',
             accountLogin: 'أنشئ حساباً مجانياً', accountStartTrial: (n) => `حساب مجاني — ${n} ${n >= 3 && n <= 10 ? 'عمليات بحث' : 'عملية بحث'} يومياً لك وحدك`, accountLogout: 'خروج',
@@ -922,6 +945,12 @@
             headlineReview: (n) => n === 1 ? 'One close match did not meet every condition; it is below the table with the reason.' : `${n} close matches did not meet every condition; they are below the table with the reason for each.`,
             reviewTitle: (n) => `Close matches to check yourself (${n})`,
             colReason: 'Why not eligible', searchDetails: 'Search details and sources',
+            searchedFor: 'Marketplaces searched for:',
+            emptyTitle: 'Why nothing was found, and what to try',
+            emptyTips: ['Name just the product type, such as “clinic management” or “multi-vendor marketplace”, without many details.', 'Relax mandatory capabilities (such as White Label or Multi-tenant) or raise the budget.', 'Try a nearby category; many products are listed under a generic name such as “booking” or “CRM”.'],
+            exportCsv: 'Download Excel (CSV)', exportPrint: 'Print / save as PDF',
+            csvHeaders: ['Rank', 'Status', 'Product', 'Link', 'Source', 'Price', 'Licence', 'Commercial SaaS use', 'Why not eligible', 'Why it fits'],
+            csvEligible: 'Eligible', csvReview: 'To review',
             meterNow: (n, at) => `Left now: ≈ ${n} searches${at ? ` · renews ${new Date(at).toLocaleString('en', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}`,
             meterDetails: 'Limit details',
             accountLogin: 'Create a free account', accountStartTrial: (n) => `Free account — ${n} searches a day, just for you`, accountLogout: 'Sign out',
@@ -1229,6 +1258,17 @@
             headline.className = 'report-headline';
             headline.textContent = eligible ? t.headline(eligible) : t.headlineNone;
             summary.appendChild(headline);
+            // The English product terms the marketplaces were searched with.
+            if (data.keywords) {
+                const searched = document.createElement('p');
+                searched.className = 'hint searched-for';
+                // The English terms sit in their own direction inside Arabic text.
+                const terms = document.createElement('bdi');
+                terms.className = 'searched-terms';
+                terms.textContent = data.keywords;
+                searched.append(`${t.searchedFor} `, terms);
+                summary.appendChild(searched);
+            }
             if (review) {
                 const sub = document.createElement('p');
                 sub.className = 'hint';
@@ -1236,6 +1276,22 @@
                 summary.appendChild(sub);
             }
             output.appendChild(summary);
+            // Nothing at all: say why in plain words and what to change, instead of an empty page.
+            if (!eligible && !review) {
+                const empty = document.createElement('div');
+                empty.className = 'empty-report';
+                if (data.summary) {
+                    const why = document.createElement('p');
+                    why.textContent = data.summary;
+                    empty.appendChild(why);
+                }
+                const tipsTitle = document.createElement('strong');
+                tipsTitle.textContent = t.emptyTitle;
+                const tips = document.createElement('ul');
+                t.emptyTips.forEach((tip) => tips.appendChild(Object.assign(document.createElement('li'), { textContent: tip })));
+                empty.append(tipsTitle, tips);
+                output.appendChild(empty);
+            }
             if (eligible) output.appendChild(renderResultsTable(data, t));
             if (review) output.appendChild(renderAlternatives(data.alternatives, t));
 
@@ -1264,8 +1320,54 @@
             moreMessage.id = 'moreMsg';
             moreMessage.className = 'hint';
             moreMessage.setAttribute('role', 'status');
-            more.append(moreButton, moreMessage);
+            more.append(moreButton);
+            if (eligible || review) {
+                const csvButton = document.createElement('button');
+                csvButton.type = 'button';
+                csvButton.className = 'btn-secondary export-btn';
+                csvButton.textContent = t.exportCsv;
+                csvButton.addEventListener('click', () => downloadCsv(lastReport || data));
+                const printButton = document.createElement('button');
+                printButton.type = 'button';
+                printButton.className = 'btn-secondary export-btn';
+                printButton.textContent = t.exportPrint;
+                printButton.addEventListener('click', () => window.print());
+                more.append(csvButton, printButton);
+            }
+            more.append(moreMessage);
             output.appendChild(more);
+        }
+
+        // Both lists as a spreadsheet. The BOM makes Excel read Arabic as UTF-8.
+        function downloadCsv(data) {
+            const t = translations[currentLang];
+            const quote = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+            const join = currentLang === 'ar' ? '، ' : ', ';
+            const line = (opportunity, index, status) => [
+                index + 1,
+                status,
+                opportunity.productName,
+                opportunity.directUrl,
+                opportunity.catalogueSource || opportunity.originName,
+                priceText(opportunity, t, false),
+                opportunity.license?.name || '—',
+                t[`commercial_${opportunity.commercialUse?.status || 'unclear'}`]?.split(' — ')[0] || '—',
+                (opportunity.reasons || []).map((reason) => t[`reason_${reason}`] || reason).join(join),
+                opportunity.fitNote || ''
+            ].map(quote).join(',');
+            const rows = [
+                t.csvHeaders.map(quote).join(','),
+                ...(data.opportunities || []).map((o, i) => line(o, i, t.csvEligible)),
+                ...(data.alternatives || []).map((o, i) => line(o, i, t.csvReview))
+            ];
+            const blob = new Blob(['\ufeff' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = `qlook-${new Date().toISOString().slice(0, 10)}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
         }
 
         // Counts, per field, the opportunities whose facts could not be verified, so
@@ -2155,7 +2257,7 @@
                 renderReport(output, data, t);
                 output.style.display = 'block';
                 document.getElementById('resultsEmpty').classList.add('hidden');
-                const reportBubble = await botSay(c.found(data.verifiedCount));
+                const reportBubble = await botSay(c.found(data.verifiedCount, data.alternatives?.length || 0));
                 reportBubble.appendChild(output);
                 chatState.reportSlot = reportBubble;
                 chatState.step = 'results';

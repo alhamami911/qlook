@@ -95,11 +95,13 @@ function mapUsage(usage, output) {
     };
 }
 
-function requestBody(config, prompt, maxSearches) {
+function requestBody(config, prompt, maxSearches, allowedDomains = [], schema = null) {
+    // Search stays on the approved marketplaces when they are given.
+    const tool = allowedDomains.length ? { type: "web_search", filters: { allowed_domains: allowedDomains } } : { type: "web_search" };
     const body = {
         model: config.model,
         input: prompt,
-        tools: [{ type: "web_search" }],
+        tools: [tool],
         include: ["web_search_call.action.sources"],
         max_output_tokens: config.maxOutputTokens,
         store: false
@@ -108,18 +110,20 @@ function requestBody(config, prompt, maxSearches) {
     if (maxSearches) body.max_tool_calls = maxSearches;
     // No temperature: OpenAI's reasoning models do not take sampling settings.
     if (config.openaiEffort) body.reasoning = { effort: config.openaiEffort };
+    // A schema makes the reply parse every time instead of hoping for bare JSON.
+    if (schema) body.text = { format: { type: "json_schema", name: "research", schema, strict: true } };
     return body;
 }
 
 // Runs one web-grounded OpenAI Responses request and returns the shared research result shape.
-async function runOpenAIResearch(config, prompt, { maxSearches, fetchImpl = fetch } = {}) {
+async function runOpenAIResearch(config, prompt, { maxSearches, allowedDomains, schema, fetchImpl = fetch } = {}) {
     let response;
     let data;
     try {
         response = await fetchImpl(`${API_BASE}/responses`, {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
-            body: JSON.stringify(requestBody(config, prompt, maxSearches)),
+            body: JSON.stringify(requestBody(config, prompt, maxSearches, allowedDomains, schema)),
             signal: AbortSignal.timeout(config.requestTimeoutMs)
         });
         data = await response.json();
@@ -155,6 +159,38 @@ async function runOpenAIResearch(config, prompt, { maxSearches, fetchImpl = fetc
         grounded: usage?.webSearchRequests > 0 || sources.length > 0,
         usage
     };
+}
+
+// One small request without tools whose reply must match `schema`; returns the
+// parsed object and adds its tokens to `usage`. Throws on any failure.
+async function runOpenAIJson(config, prompt, schema, { timeoutMs = 12000, usage = null, fetchImpl = fetch } = {}) {
+    const response = await fetchImpl(`${API_BASE}/responses`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
+        body: JSON.stringify({
+            model: config.model,
+            input: prompt,
+            max_output_tokens: 1000,
+            store: false,
+            reasoning: { effort: config.openaiEffort === "none" ? "none" : "low" },
+            text: { format: { type: "json_schema", name: "answer", schema, strict: true } }
+        }),
+        signal: AbortSignal.timeout(timeoutMs)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(providerMessage(data, response.status));
+    const output = Array.isArray(data?.output) ? data.output : [];
+    const used = mapUsage(data?.usage, output);
+    if (usage && used) {
+        for (const field of ["promptTokenCount", "candidatesTokenCount", "thoughtsTokenCount", "totalTokenCount"]) usage[field] = (usage[field] || 0) + used[field];
+    }
+    const text = output
+        .filter((item) => item?.type === "message" && Array.isArray(item.content))
+        .flatMap((item) => item.content)
+        .filter((part) => part?.type === "output_text")
+        .map((part) => part.text)
+        .join("");
+    return JSON.parse(text);
 }
 
 // Checks an OpenAI key for the admin page. Looking up the model is free and proves
@@ -194,4 +230,4 @@ async function testOpenAIKey(apiKey, model, { research = false, fetchImpl = fetc
     return { valid: true, research: true };
 }
 
-module.exports = { runOpenAIResearch, testOpenAIKey, classifyResponse };
+module.exports = { runOpenAIResearch, runOpenAIJson, testOpenAIKey, classifyResponse };
