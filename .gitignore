@@ -1,2 +1,4 @@
 data/
 node_modules/
+# Downloaded installers and archives never belong in the repo.
+*.zip
