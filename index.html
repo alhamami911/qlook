@@ -91,13 +91,9 @@
         .welcome-sub { margin: 0 0 28px; font-size: 1.05rem; color: var(--text-secondary); line-height: 1.7; max-width: 640px; }
         .suggestions-label { margin: 0 0 10px; font-size: 0.78rem; color: var(--text-secondary); }
         .suggestions { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
-        .suggestion { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; min-height: 112px; padding: 16px 16px 16px 19px; border: 0; border-inline-start: 3px solid var(--primary-color); border-radius: 4px 14px 14px 4px; background: var(--secondary-color); color: var(--text-primary); font: inherit; font-size: 0.92rem; line-height: 1.55; text-align: start; cursor: pointer; transition: background 0.15s, border-color 0.15s, transform 0.15s; }
+        .suggestion { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; min-height: 112px; padding: 16px 16px 16px 19px; border: 0; border-inline-start: 3px solid var(--primary-color); border-radius: 4px 14px 14px 4px; background: var(--secondary-color); color: var(--text-primary); font: inherit; font-size: 0.92rem; line-height: 1.55; text-align: start; }
         html[dir="rtl"] .suggestion { border-radius: 14px 4px 4px 14px; }
-        .suggestion:hover { background: var(--secondary-hover); border-color: var(--accent); transform: translateY(-1px); }
-        .suggestion:hover .suggestion-icon circle:last-child { r: 2.6; }
-        .suggestion:hover { background: var(--secondary-hover); }
         .suggestion-icon { align-self: flex-end; width: 22px; height: 22px; flex: none; }
-        .suggestion-icon circle:last-child { transition: r 0.15s; }
         .chat { display: flex; flex-direction: column; gap: 26px; padding-top: 28px; padding-bottom: 28px; }
         .chat:empty { display: none; }
         .msg { display: flex; gap: 16px; align-items: flex-start; max-width: 100%; animation: rise 0.3s ease both; }
@@ -514,7 +510,7 @@
                     </div>
                     <h1 class="welcome-title"><span class="grad-text" id="titleText">مرحباً، ما الفرصة التي تبحث عنها؟</span></h1>
                     <p class="welcome-sub" id="subText">صف فكرة منتج SaaS تريد إطلاقه أو شراءه، وسأبحث لك في أسواق البرمجيات الموثوقة وأحلل أفضل الفرص.</p>
-                    <p class="suggestions-label" id="suggestionsLabel" data-i18n="suggestionsLabel">أمثلة لإلهامك، اضغط على أي منها لتعبئة مربع البحث ثم عدّلها كما تريد</p>
+                    <p class="suggestions-label" id="suggestionsLabel" data-i18n="suggestionsLabel">أمثلة لما يمكنك البحث عنه؛ اكتب وصفك الخاص في مربع البحث</p>
                     <div class="suggestions" id="suggestions"></div>
                 </div>
                 <div class="chat" id="chatLog" aria-live="polite"></div>
@@ -666,7 +662,7 @@
             ar: {
                 toggle: 'English', title: 'مرحباً، ما الفرصة التي تبحث عنها؟', newChat: 'محادثة جديدة', sideNote: 'نتائج من أسواق برمجيات موثوقة، مع مصادرها.',
                 subtitle: 'صف فكرة منتج SaaS تريد إطلاقه أو شراءه، وسأبحث لك في أسواق البرمجيات الموثوقة وأحلل أفضل الفرص.', search: '⌕ بحث في الأسواق الموثوقة',
-                suggestionsLabel: 'أمثلة لإلهامك، اضغط على أي منها لتعبئة مربع البحث ثم عدّلها كما تريد',
+                suggestionsLabel: 'أمثلة لما يمكنك البحث عنه؛ اكتب وصفك الخاص في مربع البحث',
                 sources: '↗ مصادر وروابط موثقة', usage: '✦ تتبع التكلفة والاستهلاك', country: 'الدولة المستهدفة',
                 budget: 'الميزانية المتاحة', industry: 'القطاع المستهدف', goal: 'الهدف التجاري', opportunityCount: 'عدد الفرص المطلوب الحصول عليها',
                 filtersLegend: 'خصائص SaaS المطلوبة (اختياري)', filtersHint: 'اختر خاصية واحدة أو أكثر لتصفية الفرص.',
@@ -743,7 +739,7 @@
             en: {
                 toggle: 'العربية', title: 'Hello, what opportunity are you looking for?', newChat: 'New chat', sideNote: 'Results from trusted software marketplaces, with sources.',
                 subtitle: 'Describe a SaaS product you want to launch or buy, and I will search trusted software marketplaces and analyse the best opportunities.', search: '⌕ Trusted marketplace search',
-                suggestionsLabel: 'Examples to inspire you - click one to fill the search box, then edit it as you like',
+                suggestionsLabel: 'Examples of what you can search for; type your own description in the search box',
                 sources: '↗ Verified sources & links', usage: '✦ Usage and cost tracking', country: 'Target country',
                 budget: 'Available budget', industry: 'Target industry', goal: 'Business goal', opportunityCount: 'Number of opportunities requested',
                 filtersLegend: 'Required SaaS capabilities (optional)', filtersHint: 'Choose one or more capabilities to filter opportunities.',
@@ -2057,23 +2053,14 @@
             addMessage('user', label);
         }
 
-        // Cards are examples to start from, not choices to pick: clicking one fills
-        // the composer so the person can read, edit and send it themselves, instead
-        // of looking like a selectable option that jumps straight into a search.
+        // The cards only show what kind of thing can be searched for; they are
+        // read, not clicked, so the person always writes their own description.
         function renderSuggestions() {
             const box = document.getElementById('suggestions');
             box.replaceChildren();
-            translations[currentLang].chat.examples.forEach((example, index) => {
-                const card = el('button', 'suggestion');
-                card.type = 'button';
+            translations[currentLang].chat.examples.forEach((example) => {
+                const card = el('div', 'suggestion');
                 card.append(el('span', '', example), blipIcon());
-                card.addEventListener('click', () => {
-                    const input = document.getElementById('promptOverride');
-                    input.value = example;
-                    autoGrow(input);
-                    input.focus();
-                    input.setSelectionRange(input.value.length, input.value.length);
-                });
                 box.appendChild(card);
             });
         }

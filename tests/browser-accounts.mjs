@@ -86,9 +86,9 @@ export default async function run(page) {
     // Visitor: the shared allowance meter and the limit message with a sign-up offer.
     await page.waitForSelector("#visitorMeters .meter-now");
     R.visitorMeter = await page.locator("#visitorMeters").innerText();
-    // A suggestion card only fills the composer (it's an example, not a choice);
-    // sending it is a separate, deliberate step.
-    await page.locator("#suggestions .suggestion").first().click();
+    // Suggestion cards are information only: they are not buttons.
+    check(await page.locator("#suggestions button").count() === 0, "suggestion cards are not clickable");
+    await page.locator("#promptOverride").fill("أبحث عن نظام فواتير إلكترونية للشركات الصغيرة");
     await page.locator("#promptOverride").press("Enter");
     // The setup card: one card with every setting, then one click.
     await page.waitForSelector(".setup");
